@@ -1,56 +1,40 @@
-import typer
+import argparse
+import sys
+from pathlib import Path
+
 from rich.console import Console
 from rich.table import Table
 from rich import box
-from pathlib import Path
 
 from pipeline.extractors.currency import fetch_rates
 from pipeline.transformers.currency import enrich_rates
 from pipeline.loaders.sqlite_loader import save_rates, load_history
 from pipeline.loaders.csv_loader import export_csv
 
-app = typer.Typer(
-    name="data-pipeline",
-    help="ETL-пайплайн: курсы валют → SQLite / CSV",
-    add_completion=False,
-)
 console = Console()
+DEFAULT_TARGETS = "EUR,RUB,GBP,CNY,JPY,CHF,TRY,KZT"
 
-DEFAULT_TARGETS = ["EUR", "RUB", "GBP", "CNY", "JPY", "CHF", "TRY", "KZT"]
 
+def cmd_fetch(args):
+    target_list = [t.strip() for t in args.targets.split(",")]
 
-@app.command("fetch")
-def cmd_fetch(
-    base: str = typer.Option("USD", "--base", "-b", help="Базовая валюта"),
-    targets: str = typer.Option(
-        ",".join(DEFAULT_TARGETS), "--targets", "-t",
-        help="Целевые валюты через запятую: EUR,RUB,GBP"
-    ),
-    save: bool = typer.Option(False, "--save", "-s", help="Сохранить в SQLite"),
-    csv: bool = typer.Option(False, "--csv", "-c", help="Экспорт в CSV"),
-    output: Path = typer.Option(None, "--output", "-o", help="Путь для CSV"),
-):
-    """Fetch → Transform → Load: получить курсы и опционально сохранить."""
-    target_list = [t.strip() for t in targets.split(",")]
-
-    with console.status(f"[bold green]Получаем курсы {base.upper()} → {', '.join(target_list)}...[/bold green]"):
+    with console.status(f"[bold green]Получаем курсы {args.base.upper()}...[/bold green]"):
         try:
-            raw = fetch_rates(base=base, targets=target_list)
+            raw = fetch_rates(base=args.base, targets=target_list)
             enriched = enrich_rates(raw)
         except Exception as e:
             console.print(f"[red]Ошибка: {e}[/red]")
-            raise typer.Exit(1)
+            sys.exit(1)
 
-    # Таблица вывода
     table = Table(
-        title=f"Курсы валют (база: {base.upper()})",
+        title=f"Курсы валют (база: {args.base.upper()})",
         box=box.ROUNDED, show_lines=True,
         title_style="bold green", header_style="bold",
     )
     table.add_column("Валюта", min_width=8)
     table.add_column("Название", min_width=22)
-    table.add_column(f"1 {base.upper()} =", min_width=12, justify="right")
-    table.add_column(f"1 X = {base.upper()}", min_width=12, justify="right")
+    table.add_column(f"1 {args.base.upper()} =", min_width=12, justify="right")
+    table.add_column(f"1 X = {args.base.upper()}", min_width=12, justify="right")
     table.add_column("Дата", min_width=10)
 
     for r in enriched:
@@ -58,64 +42,89 @@ def cmd_fetch(
 
     console.print(table)
 
-    if save:
+    if args.save:
         n = save_rates(enriched)
         console.print(f"[green]Сохранено {n} записей в rates.db[/green]")
 
-    if csv:
-        path = export_csv(enriched, output)
+    if args.csv:
+        path = export_csv(enriched, Path(args.output) if args.output else None)
         console.print(f"[green]Экспортировано в {path}[/green]")
 
 
-@app.command("history")
-def cmd_history(
-    base: str = typer.Argument(help="Базовая валюта (напр. USD)"),
-    target: str = typer.Argument(help="Целевая валюта (напр. RUB)"),
-    limit: int = typer.Option(10, "--limit", "-l", help="Количество записей"),
-):
-    """Показать историю курса из локальной БД."""
-    rows = load_history(base, target, limit)
+def cmd_history(args):
+    if "/" not in args.pair:
+        console.print("[red]Формат: USD/RUB (базовая/целевая)[/red]")
+        sys.exit(1)
+
+    base, target = args.pair.upper().split("/", 1)
+    rows = load_history(base, target, args.limit)
 
     if not rows:
-        console.print(f"[yellow]Нет данных для {base.upper()}/{target.upper()}. Сначала запусти fetch --save[/yellow]")
+        console.print(f"[yellow]Нет данных для {base}/{target}. Сначала запусти: python main.py fetch --save[/yellow]")
         return
 
     table = Table(
-        title=f"История {base.upper()}/{target.upper()}",
+        title=f"История {base}/{target}",
         box=box.ROUNDED, show_lines=True,
         title_style="bold green", header_style="bold",
     )
     table.add_column("Дата", min_width=10)
     table.add_column("Курс", min_width=10, justify="right")
-    table.add_column("Обратный", min_width=12, justify="right")
     table.add_column("Сохранено", min_width=18)
 
     for row in rows:
-        table.add_row(row["date"], str(row["rate"]), "-", row["saved_at"])
+        table.add_row(row["date"], str(row["rate"]), row["saved_at"])
 
     console.print(table)
 
 
-@app.command("export")
-def cmd_export(
-    base: str = typer.Option("USD", "--base", "-b"),
-    targets: str = typer.Option(",".join(DEFAULT_TARGETS), "--targets", "-t"),
-    output: Path = typer.Option(None, "--output", "-o", help="Путь к файлу"),
-):
-    """Получить курсы и сразу экспортировать в CSV."""
-    target_list = [t.strip() for t in targets.split(",")]
+def cmd_export(args):
+    target_list = [t.strip() for t in args.targets.split(",")]
 
     with console.status("[bold green]Получаем данные...[/bold green]"):
         try:
-            raw = fetch_rates(base=base, targets=target_list)
+            raw = fetch_rates(base=args.base, targets=target_list)
             enriched = enrich_rates(raw)
         except Exception as e:
             console.print(f"[red]Ошибка: {e}[/red]")
-            raise typer.Exit(1)
+            sys.exit(1)
 
-    path = export_csv(enriched, output)
+    path = export_csv(enriched, Path(args.output) if args.output else None)
     console.print(f"[green]Сохранено {len(enriched)} записей → {path}[/green]")
 
 
+def main():
+    parser = argparse.ArgumentParser(
+        prog="data-pipeline",
+        description="ETL-пайплайн: курсы валют → SQLite / CSV",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    # ── fetch ──────────────────────────────────────────────────────────────────
+    p_fetch = sub.add_parser("fetch", help="Получить курсы валют")
+    p_fetch.add_argument("--base", "-b", default="USD", help="Базовая валюта (по умолчанию: USD)")
+    p_fetch.add_argument("--targets", "-t", default=DEFAULT_TARGETS, help="Валюты через запятую")
+    p_fetch.add_argument("--save", "-s", action="store_true", help="Сохранить в SQLite")
+    p_fetch.add_argument("--csv", "-c", action="store_true", help="Экспорт в CSV")
+    p_fetch.add_argument("--output", "-o", default=None, help="Путь для CSV файла")
+    p_fetch.set_defaults(func=cmd_fetch)
+
+    # ── history ────────────────────────────────────────────────────────────────
+    p_hist = sub.add_parser("history", help="История курса из БД. Пример: USD/RUB")
+    p_hist.add_argument("pair", help="Пара валют: USD/RUB")
+    p_hist.add_argument("--limit", "-l", type=int, default=10, help="Количество записей")
+    p_hist.set_defaults(func=cmd_history)
+
+    # ── export ─────────────────────────────────────────────────────────────────
+    p_exp = sub.add_parser("export", help="Получить и экспортировать в CSV")
+    p_exp.add_argument("--base", "-b", default="USD", help="Базовая валюта")
+    p_exp.add_argument("--targets", "-t", default=DEFAULT_TARGETS, help="Валюты через запятую")
+    p_exp.add_argument("--output", "-o", default=None, help="Путь к файлу")
+    p_exp.set_defaults(func=cmd_export)
+
+    args = parser.parse_args()
+    args.func(args)
+
+
 if __name__ == "__main__":
-    app()
+    main()

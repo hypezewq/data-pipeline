@@ -27,7 +27,7 @@ pip install -r requirements.txt
 ## Команды
 
 ```bash
-# Получить и показать курсы
+# Получить и показать курсы (USD по умолчанию)
 python main.py fetch
 
 # Другая базовая валюта
@@ -44,7 +44,8 @@ python main.py fetch --csv
 python main.py fetch --csv --output my_rates.csv
 
 # История из БД (нужен предварительный fetch --save)
-python main.py history USD RUB --limit 10
+python main.py history USD/RUB
+python main.py history EUR/GBP --limit 20
 
 # Только экспорт в CSV
 python main.py export --base USD --output rates.csv
